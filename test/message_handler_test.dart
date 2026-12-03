@@ -91,8 +91,8 @@ void main() {
     });
   });
 
-  group('MessageHandler - agent_tool_request (client tool)', () {
-    test('executes registered client tool and sends result', () async {
+  group('MessageHandler - client tools', () {
+    test('executes a registered tool once when both events arrive', () async {
       final fakeManager = _FakeLiveKitManager();
       final tool = _EchoTool();
 
@@ -110,12 +110,29 @@ void main() {
           'tool_name': 'echo',
           'tool_call_id': 'call-echo-1',
           'tool_type': 'client',
+          'event_id': 7,
+          'expects_response': true,
+          'disable_interruptions': false,
+          'response_timeout_secs': 10,
+          'execution_mode': 'immediate',
+        },
+      });
+      fakeManager.inject({
+        'type': 'client_tool_call',
+        'client_tool_call': {
+          'tool_name': 'echo',
+          'tool_call_id': 'call-echo-1',
           'parameters': {'message': 'hello'},
+          'event_id': 7,
+          'expects_response': true,
         },
       });
 
       await Future.delayed(Duration.zero);
 
+      expect(tool.calls, [
+        {'message': 'hello'}
+      ]);
       expect(fakeManager.sentMessages, hasLength(1));
       final sent = fakeManager.sentMessages.first;
       expect(sent['type'], 'client_tool_result');
@@ -221,11 +238,13 @@ void main() {
       handler.startListening();
 
       fakeManager.inject({
-        'type': 'agent_tool_request',
-        'agent_tool_request': {
+        'type': 'client_tool_call',
+        'client_tool_call': {
           'tool_name': 'fire_forget',
           'tool_call_id': 'call-ff-1',
-          'tool_type': 'client',
+          'parameters': {},
+          'event_id': 8,
+          'expects_response': false,
         },
       });
 
@@ -363,8 +382,11 @@ void main() {
 // ---------------------------------------------------------------------------
 
 class _EchoTool implements ClientTool {
+  final calls = <Map<String, dynamic>>[];
+
   @override
   Future<ClientToolResult?> execute(Map<String, dynamic> parameters) async {
+    calls.add(parameters);
     return ClientToolResult.success({'echo': parameters['message']});
   }
 }

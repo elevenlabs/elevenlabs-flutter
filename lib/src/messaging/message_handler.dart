@@ -293,30 +293,21 @@ class MessageHandler {
         toolCallId: request.toolCallId,
       );
 
-      // Execute registered client tool if applicable
-      if (request.toolType == 'client') {
-        final tool = clientTools?[request.toolName];
-        if (tool != null) {
-          final result = await tool.execute(request.parameters);
-          if (result != null) {
-            await _sendClientToolResponse(request.toolCallId, result);
-          }
-        } else {
-          await _sendUnhandledToolCallError(
-            request.toolCallId,
-            request.toolName,
-          );
-          // No handler registered — synthesise a ClientToolCall so the
-          // existing unhandled callback can be reused
-          callbacks.onUnhandledClientToolCall?.call(
-            ClientToolCall(
-              toolCallId: request.toolCallId,
-              toolName: request.toolName,
-              parameters: request.parameters,
-              eventId: 0,
-            ),
-          );
-        }
+      // Registered tools run when client_tool_call supplies their parameters.
+      if (request.toolType == 'client' &&
+          clientTools?[request.toolName] == null) {
+        await _sendUnhandledToolCallError(
+          request.toolCallId,
+          request.toolName,
+        );
+        callbacks.onUnhandledClientToolCall?.call(
+          ClientToolCall(
+            toolCallId: request.toolCallId,
+            toolName: request.toolName,
+            parameters: request.parameters,
+            eventId: 0,
+          ),
+        );
       }
     } catch (e) {
       callbacks.onError?.call('Agent tool request handling failed', e);
