@@ -41,6 +41,23 @@ void main() {
     });
   });
 
+  group('constructOverrides environment', () {
+    test('sends the environment the application chose', () {
+      final event = constructOverrides(
+        ConversationConfig(agentId: 'agent', environment: 'staging'),
+      );
+
+      expect(event['type'], 'conversation_initiation_client_data');
+      expect(event['environment'], 'staging');
+    });
+
+    test('leaves environment out when the application chose none', () {
+      final event = constructOverrides(ConversationConfig(agentId: 'agent'));
+
+      expect(event.containsKey('environment'), isFalse);
+    });
+  });
+
   test('packageVersion matches the version in pubspec.yaml', () {
     final pubspec = File('pubspec.yaml').readAsStringSync();
     final version = RegExp(

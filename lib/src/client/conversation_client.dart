@@ -223,6 +223,7 @@ class ConversationClient extends ChangeNotifier {
       await roomReadyFuture;
       await _sendOverrides(
         userId: userId,
+        environment: environment,
         overrides: overrides,
         customLlmExtraBody: customLlmExtraBody,
         dynamicVariables: dynamicVariables,
@@ -346,6 +347,7 @@ class ConversationClient extends ChangeNotifier {
   /// Sends the conversation initiation overrides message
   Future<void> _sendOverrides({
     String? userId,
+    String? environment,
     ConversationOverrides? overrides,
     Map<String, dynamic>? customLlmExtraBody,
     Map<String, dynamic>? dynamicVariables,
@@ -360,6 +362,7 @@ class ConversationClient extends ChangeNotifier {
 
     final config = ConversationConfig(
       userId: userId,
+      environment: environment,
       overrides: overrides,
       customLlmExtraBody: customLlmExtraBody,
       dynamicVariables: dynamicVariables,

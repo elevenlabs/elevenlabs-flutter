@@ -642,6 +642,7 @@ ConversationClient({
 | `agentId` | `String?` | * | Public agent ID |
 | `conversationToken` | `String?` | * | Signed token from your backend |
 | `userId` | `String?` | No | User identifier for analytics |
+| `environment` | `String?` | No | Environment the agent's environment variables resolve in (e.g. `"staging"`); defaults to production |
 | `overrides` | `ConversationOverrides?` | No | Session-specific configuration |
 | `customLlmExtraBody` | `Map<String, dynamic>?` | No | Custom LLM parameters |
 | `dynamicVariables` | `Map<String, dynamic>?` | No | Runtime variables for prompts |

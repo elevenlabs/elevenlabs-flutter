@@ -9,6 +9,10 @@ class ConversationConfig {
   /// User identifier
   final String? userId;
 
+  /// Environment the agent's environment variables resolve in (e.g.
+  /// "staging"). Defaults to "production" server-side when not specified.
+  final String? environment;
+
   /// Configuration overrides
   final ConversationOverrides? overrides;
 
@@ -22,6 +26,7 @@ class ConversationConfig {
     this.agentId,
     this.conversationToken,
     this.userId,
+    this.environment,
     this.overrides,
     this.customLlmExtraBody,
     this.dynamicVariables,
@@ -31,6 +36,7 @@ class ConversationConfig {
     return {
       if (agentId != null) 'agent_id': agentId,
       if (userId != null) 'user_id': userId,
+      if (environment != null) 'environment': environment,
       if (overrides != null) 'overrides': overrides!.toJson(),
       if (customLlmExtraBody != null)
         'custom_llm_extra_body': customLlmExtraBody,

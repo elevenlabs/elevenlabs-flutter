@@ -26,6 +26,10 @@ Map<String, dynamic> constructOverrides(ConversationConfig config) {
     overridesEvent['user_id'] = config.userId;
   }
 
+  if (config.environment != null) {
+    overridesEvent['environment'] = config.environment;
+  }
+
   if (config.customLlmExtraBody != null) {
     overridesEvent['custom_llm_extra_body'] = config.customLlmExtraBody;
   }
