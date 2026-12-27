@@ -27,7 +27,11 @@ class _FakeLiveKitManager extends LiveKitManager {
   Stream<bool> get speakingStateStream => _speaking.stream;
 
   @override
-  Future<void> connect(String serverUrl, String token) async {
+  Future<void> connect(
+    String serverUrl,
+    String token, {
+    bool textOnly = false,
+  }) async {
     _roomReady.add(null);
   }
 

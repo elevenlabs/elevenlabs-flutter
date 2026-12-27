@@ -142,6 +142,11 @@ class ConversationClient extends ChangeNotifier {
   /// Either [agentId] or [conversationToken] must be provided:
   /// - Use [agentId] for public agents (token will be fetched automatically)
   /// - Use [conversationToken] for private agents (token from your backend)
+  ///
+  /// [textOnly] connects without creating a local microphone track, so the
+  /// platform does not prompt for microphone permission. Overrides, dynamic
+  /// variables, and events still flow. It defaults to false, which publishes
+  /// the microphone. A later [setMicMuted] can still publish one.
   Future<void> startSession({
     String? agentId,
     String? conversationToken,
@@ -150,6 +155,7 @@ class ConversationClient extends ChangeNotifier {
     ConversationOverrides? overrides,
     Map<String, dynamic>? customLlmExtraBody,
     Map<String, dynamic>? dynamicVariables,
+    bool textOnly = false,
   }) async {
     if (_status != ConversationStatus.disconnected) {
       throw StateError('Session already active');
@@ -217,13 +223,16 @@ class ConversationClient extends ChangeNotifier {
           _liveKitManager.roomReadyStream.first.catchError((Object _) {});
 
       // Connect to LiveKit (will emit roomReady event when done)
-      await _liveKitManager.connect(wsUrl, token);
+      await _liveKitManager.connect(wsUrl, token, textOnly: textOnly);
 
       // Wait for room to be fully ready and send overrides
       await roomReadyFuture;
       await _sendOverrides(
         userId: userId,
-        overrides: overrides,
+        overrides: _overridesForSession(
+          textOnly: textOnly,
+          overrides: overrides,
+        ),
         customLlmExtraBody: customLlmExtraBody,
         dynamicVariables: dynamicVariables,
       );
@@ -341,6 +350,30 @@ class ConversationClient extends ChangeNotifier {
   void _handleDisconnection(String reason) {
     _callbacks?.onDisconnect?.call(DisconnectionDetails(reason: reason));
     _setStatus(ConversationStatus.disconnected);
+  }
+
+  /// A text-only start tells the agent `text_only: true`. Other overrides are
+  /// kept. A voice start returns [overrides] unchanged, including when the
+  /// caller already set [ConversationSettingsOverrides.textOnly].
+  ConversationOverrides? _overridesForSession({
+    required bool textOnly,
+    ConversationOverrides? overrides,
+  }) {
+    if (!textOnly) {
+      return overrides;
+    }
+
+    final conversation = overrides?.conversation;
+    return ConversationOverrides(
+      agent: overrides?.agent,
+      tts: overrides?.tts,
+      client: overrides?.client,
+      conversation: ConversationSettingsOverrides(
+        maxDurationSeconds: conversation?.maxDurationSeconds,
+        turnTimeoutSeconds: conversation?.turnTimeoutSeconds,
+        textOnly: true,
+      ),
+    );
   }
 
   /// Sends the conversation initiation overrides message

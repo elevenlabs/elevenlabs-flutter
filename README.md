@@ -311,6 +311,22 @@ client.sendContextualUpdate('User is on order #12345 page');
 client.sendUserActivity();
 ```
 
+### Text-only sessions
+
+Start a session that streams agent events, overrides, and dynamic variables without opening the microphone. The platform does not prompt for microphone permission. Pass `textOnly: false` (the default) for a voice session, which publishes the microphone as before.
+
+```dart
+await client.startSession(
+  agentId: 'your-agent-id',
+  textOnly: true,
+);
+
+// The user later starts a voice call. This publishes the microphone.
+await client.setMicMuted(false);
+```
+
+`textOnly: true` also sends `text_only: true` in the conversation initiation message. A [ConversationSettingsOverrides.textOnly] value on its own still only changes that message; it does not skip the microphone.
+
 ### Microphone Control
 
 ```dart
@@ -645,6 +661,7 @@ ConversationClient({
 | `overrides` | `ConversationOverrides?` | No | Session-specific configuration |
 | `customLlmExtraBody` | `Map<String, dynamic>?` | No | Custom LLM parameters |
 | `dynamicVariables` | `Map<String, dynamic>?` | No | Runtime variables for prompts |
+| `textOnly` | `bool` | No | Skip the local microphone. Defaults to `false` |
 
 \* Either `agentId` or `conversationToken` must be provided
 

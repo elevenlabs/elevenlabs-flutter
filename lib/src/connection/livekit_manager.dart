@@ -71,8 +71,25 @@ class LiveKitManager {
     }
   }
 
-  /// Connects to a LiveKit server
-  Future<void> connect(String serverUrl, String token) async {
+  /// Capture options used when a voice session publishes the microphone.
+  @visibleForTesting
+  static const voiceCaptureOptions = AudioCaptureOptions(
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+  );
+
+  /// Connects to a LiveKit server.
+  ///
+  /// When [textOnly] is true, the local microphone track is not created and
+  /// capture hardware is not opened. The room still connects, so messages can
+  /// be sent. Voice sessions ([textOnly] false, the default) publish the
+  /// microphone after the room connects, which is what prompts for permission.
+  Future<void> connect(
+    String serverUrl,
+    String token, {
+    bool textOnly = false,
+  }) async {
     try {
       // Clean up any existing connection
       await disconnect();
@@ -86,7 +103,7 @@ class LiveKitManager {
       listenToRoom(Room(roomOptions: roomOptions));
 
       // Connect to LiveKit server
-      await _room!.connect(serverUrl, token);
+      await connectRoom(_room!, serverUrl, token);
 
       // Enable speakerphone on Android
       try {
@@ -98,15 +115,12 @@ class LiveKitManager {
         );
       }
 
-      // Enable microphone (LiveKit handles track creation automatically)
-      await _room!.localParticipant?.setMicrophoneEnabled(
-        true,
-        audioCaptureOptions: const AudioCaptureOptions(
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        ),
-      );
+      // Creating the track opens the microphone. Text-only skips it. A
+      // connect that publishes earlier (during room.connect, or before it)
+      // has to stay behind this same check.
+      if (!textOnly) {
+        await publishMicrophone(_room!);
+      }
 
       // Emit room ready event - connection is fully established and ready for messages
       _safeAdd(_roomReadyController, null);
@@ -117,6 +131,24 @@ class LiveKitManager {
       );
       rethrow;
     }
+  }
+
+  /// Opens [room]. Tests override this to avoid dialing a server.
+  @visibleForTesting
+  Future<void> connectRoom(Room room, String serverUrl, String token) {
+    return room.connect(serverUrl, token);
+  }
+
+  /// Creates and publishes the local microphone track.
+  ///
+  /// This is the only place a session start opens the microphone. [connect]
+  /// calls it for voice sessions and skips it for text-only sessions.
+  @visibleForTesting
+  Future<void> publishMicrophone(Room room) async {
+    await room.localParticipant?.setMicrophoneEnabled(
+      true,
+      audioCaptureOptions: voiceCaptureOptions,
+    );
   }
 
   /// Makes [room] the current room and forwards its events to the streams
