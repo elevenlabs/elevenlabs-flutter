@@ -5,7 +5,9 @@ import '../models/conversation_status.dart';
 import '../models/conversation_config.dart';
 import '../models/callbacks.dart';
 import '../tools/client_tools.dart';
+import '../connection/agent_channel.dart';
 import '../connection/livekit_manager.dart';
+import '../connection/text_conversation.dart';
 import '../connection/token_service.dart';
 import '../messaging/message_handler.dart';
 import '../messaging/message_sender.dart';
@@ -16,12 +18,15 @@ class ConversationClient extends ChangeNotifier {
   // Services
   late final TokenService _tokenService;
   late final LiveKitManager _liveKitManager;
+  late final TextConversationConnection _textConnection;
+  late final SwitchableAgentChannel _messages;
   late final MessageHandler _messageHandler;
   late final MessageSender _messageSender;
 
   // Configuration
   final String? _apiEndpoint;
   final String? _websocketUrl;
+  final TextSocketFactory? _textSockets;
   final ConversationCallbacks? _callbacks;
   final Map<String, ClientTool>? _clientTools;
 
@@ -32,6 +37,7 @@ class ConversationClient extends ChangeNotifier {
   String? _conversationId;
   int _lastFeedbackEventId = 0;
   bool _overridesSent = false;
+  bool _textOnlySession = false;
 
   StreamSubscription<livekit.ConnectionState>? _stateSubscription;
   StreamSubscription<bool>? _speakingSubscription;
@@ -68,7 +74,10 @@ class ConversationClient extends ChangeNotifier {
           liveKitManager: LiveKitManager(),
         );
 
-  /// Creates a conversation client on top of the given [liveKitManager]
+  /// Creates a conversation client on top of the given [liveKitManager].
+  ///
+  /// [textSockets] replaces the platform text-conversation socket. Tests use
+  /// it to avoid opening a network connection.
   @visibleForTesting
   ConversationClient.withLiveKitManager({
     String? apiEndpoint,
@@ -76,8 +85,10 @@ class ConversationClient extends ChangeNotifier {
     ConversationCallbacks? callbacks,
     Map<String, ClientTool>? clientTools,
     required LiveKitManager liveKitManager,
+    TextSocketFactory? textSockets,
   })  : _apiEndpoint = apiEndpoint,
         _websocketUrl = websocketUrl,
+        _textSockets = textSockets,
         _callbacks = callbacks,
         _clientTools = clientTools {
     _initializeServices(liveKitManager);
@@ -86,12 +97,14 @@ class ConversationClient extends ChangeNotifier {
   void _initializeServices(LiveKitManager liveKitManager) {
     _tokenService = TokenService(apiEndpoint: _apiEndpoint);
     _liveKitManager = liveKitManager;
+    _textConnection = TextConversationConnection(sockets: _textSockets);
+    _messages = SwitchableAgentChannel();
     _messageHandler = MessageHandler(
       callbacks: _enhancedCallbacks,
-      liveKit: _liveKitManager,
+      liveKit: _messages,
       clientTools: _clientTools,
     );
-    _messageSender = MessageSender(_liveKitManager);
+    _messageSender = MessageSender(_messages);
   }
 
   /// Enhanced callbacks that include internal state management
@@ -139,17 +152,24 @@ class ConversationClient extends ChangeNotifier {
 
   /// Starts a new conversation session
   ///
-  /// Either [agentId] or [conversationToken] must be provided:
-  /// - Use [agentId] for public agents (token will be fetched automatically)
+  /// A voice session needs [agentId] or [conversationToken]:
+  /// - Use [agentId] for public agents (a LiveKit token is fetched)
   /// - Use [conversationToken] for private agents (token from your backend)
   ///
-  /// [textOnly] connects without creating a local microphone track, so the
-  /// platform does not prompt for microphone permission. Overrides, dynamic
-  /// variables, and events still flow. It defaults to false, which publishes
-  /// the microphone. A later [setMicMuted] can still publish one.
+  /// [textOnly] opens the text conversation WebSocket and does not create a
+  /// LiveKit room or a microphone track, so the platform does not prompt for
+  /// microphone permission. A LiveKit room with no audio is dropped, which is
+  /// why this does not stay on LiveKit. It sends `text_only: true`. Pass
+  /// [agentId] for a public agent, or [signedUrl] for a private one.
+  /// [conversationToken] is a LiveKit token and is not used for text-only.
+  ///
+  /// The default, `textOnly: false`, publishes the microphone. A later voice
+  /// call is a new session. [ConversationSettingsOverrides.textOnly] on its
+  /// own only changes the initiation message.
   Future<void> startSession({
     String? agentId,
     String? conversationToken,
+    String? signedUrl,
     String? userId,
     String? environment,
     ConversationOverrides? overrides,
@@ -161,7 +181,16 @@ class ConversationClient extends ChangeNotifier {
       throw StateError('Session already active');
     }
 
-    if (agentId == null && conversationToken == null) {
+    if (textOnly) {
+      if (agentId == null && signedUrl == null) {
+        throw ArgumentError(
+          'A text-only session needs agentId or signedUrl. '
+          'conversationToken is a LiveKit voice token.',
+        );
+      }
+    } else if (signedUrl != null) {
+      throw ArgumentError('signedUrl is only used when textOnly is true');
+    } else if (agentId == null && conversationToken == null) {
       throw ArgumentError(
         'Either agentId or conversationToken must be provided',
       );
@@ -170,79 +199,158 @@ class ConversationClient extends ChangeNotifier {
     try {
       // Ensure clean state (important for hot-reload and multiple sessions)
       _overridesSent = false;
+      _textOnlySession = textOnly;
 
       _setStatus(ConversationStatus.connecting);
 
-      // Get token and WebSocket URL
-      late final String token;
-      late final String wsUrl;
-
-      if (conversationToken != null) {
-        // Private agent - use provided token
-        token = conversationToken;
-      } else if (agentId != null) {
-        // Public agent - fetch token
-        final result = await _tokenService.fetchToken(
+      if (textOnly) {
+        await _startTextSession(
           agentId: agentId,
+          signedUrl: signedUrl,
+          userId: userId,
           environment: environment,
+          overrides: overrides,
+          customLlmExtraBody: customLlmExtraBody,
+          dynamicVariables: dynamicVariables,
         );
-        token = result.token;
       } else {
-        throw ArgumentError(
-          'Either agentId or conversationToken must be provided',
+        await _startVoiceSession(
+          agentId: agentId,
+          conversationToken: conversationToken,
+          userId: userId,
+          environment: environment,
+          overrides: overrides,
+          customLlmExtraBody: customLlmExtraBody,
+          dynamicVariables: dynamicVariables,
         );
       }
 
-      wsUrl = _websocketUrl ?? 'wss://livekit.rtc.elevenlabs.io';
-
-      // Listen to disconnect events with reasons
-      _disconnectSubscription =
-          _liveKitManager.disconnectStream.listen(_endSession);
-
-      // Listen to agent speaking state from LiveKit
-      _speakingSubscription = _liveKitManager.speakingStateStream.listen((
-        isSpeaking,
-      ) {
-        _mode =
-            isSpeaking ? ConversationMode.speaking : ConversationMode.listening;
-        _isSpeaking = isSpeaking;
-        notifyListeners();
-        _callbacks?.onModeChange?.call(mode: _mode);
-      });
-
-      // Start message handling
-      _messageHandler.startListening();
-
-      // Start waiting for room ready event BEFORE connecting.
-      // Attach an error handler so that if connect() fails or the session is
-      // torn down before the room becomes ready, the roomReady controller
-      // closing without emitting doesn't surface "Bad state: No element" as an
-      // unhandled async error. The real failure is reported via connect()'s
-      // throw and the disconnect handler.
-      final roomReadyFuture =
-          _liveKitManager.roomReadyStream.first.catchError((Object _) {});
-
-      // Connect to LiveKit (will emit roomReady event when done)
-      await _liveKitManager.connect(wsUrl, token, textOnly: textOnly);
-
-      // Wait for room to be fully ready and send overrides
-      await roomReadyFuture;
-      await _sendOverrides(
-        userId: userId,
-        overrides: _overridesForSession(
-          textOnly: textOnly,
-          overrides: overrides,
-        ),
-        customLlmExtraBody: customLlmExtraBody,
-        dynamicVariables: dynamicVariables,
-      );
-
       _setStatus(ConversationStatus.connected);
     } catch (e) {
+      // Drop the transport before reporting the error. onError may start
+      // another session, and that has to outlive this cleanup.
+      await _cleanup();
       _setStatus(ConversationStatus.disconnected);
       _callbacks?.onError?.call('Failed to start session', e);
       rethrow;
     }
+  }
+
+  Future<void> _startTextSession({
+    required String? agentId,
+    required String? signedUrl,
+    required String? userId,
+    required String? environment,
+    required ConversationOverrides? overrides,
+    required Map<String, dynamic>? customLlmExtraBody,
+    required Map<String, dynamic>? dynamicVariables,
+  }) async {
+    final Uri uri;
+    if (signedUrl != null) {
+      uri = signedTextConversationUri(
+        signedUrl: signedUrl,
+        environment: environment,
+      );
+    } else if (agentId != null) {
+      uri = publicTextConversationUri(
+        apiEndpoint: _apiEndpoint ?? 'https://api.elevenlabs.io',
+        agentId: agentId,
+        environment: environment,
+      );
+    } else {
+      throw ArgumentError(
+        'A text-only session needs agentId or signedUrl. '
+        'conversationToken is a LiveKit voice token.',
+      );
+    }
+
+    _messages.attach(_textConnection);
+    await _cancelTransportListeners();
+    _disconnectSubscription =
+        _textConnection.disconnectStream.listen(_endSession);
+    _messageHandler.startListening();
+    await _textConnection.connect(uri);
+    await _sendOverrides(
+      userId: userId,
+      overrides: _overridesForSession(textOnly: true, overrides: overrides),
+      customLlmExtraBody: customLlmExtraBody,
+      dynamicVariables: dynamicVariables,
+    );
+  }
+
+  Future<void> _startVoiceSession({
+    required String? agentId,
+    required String? conversationToken,
+    required String? userId,
+    required String? environment,
+    required ConversationOverrides? overrides,
+    required Map<String, dynamic>? customLlmExtraBody,
+    required Map<String, dynamic>? dynamicVariables,
+  }) async {
+    // Get token and WebSocket URL
+    late final String token;
+    if (conversationToken != null) {
+      // Private agent - use provided token
+      token = conversationToken;
+    } else if (agentId != null) {
+      // Public agent - fetch token
+      final result = await _tokenService.fetchToken(
+        agentId: agentId,
+        environment: environment,
+      );
+      token = result.token;
+    } else {
+      throw ArgumentError(
+        'Either agentId or conversationToken must be provided',
+      );
+    }
+
+    final wsUrl = _websocketUrl ?? 'wss://livekit.rtc.elevenlabs.io';
+
+    _messages.attach(_liveKitManager);
+    await _cancelTransportListeners();
+    _disconnectSubscription =
+        _liveKitManager.disconnectStream.listen(_endSession);
+    _speakingSubscription = _liveKitManager.speakingStateStream.listen((
+      isSpeaking,
+    ) {
+      _mode =
+          isSpeaking ? ConversationMode.speaking : ConversationMode.listening;
+      _isSpeaking = isSpeaking;
+      notifyListeners();
+      _callbacks?.onModeChange?.call(mode: _mode);
+    });
+
+    // Start message handling
+    _messageHandler.startListening();
+
+    // Start waiting for room ready event BEFORE connecting.
+    // Attach an error handler so that if connect() fails or the session is
+    // torn down before the room becomes ready, the roomReady controller
+    // closing without emitting doesn't surface "Bad state: No element" as an
+    // unhandled async error. The real failure is reported via connect()'s
+    // throw and the disconnect handler.
+    final roomReadyFuture =
+        _liveKitManager.roomReadyStream.first.catchError((Object _) {});
+
+    // Connect to LiveKit (will emit roomReady event when done)
+    await _liveKitManager.connect(wsUrl, token);
+
+    // Wait for room to be fully ready and send overrides
+    await roomReadyFuture;
+    await _sendOverrides(
+      userId: userId,
+      overrides: overrides,
+      customLlmExtraBody: customLlmExtraBody,
+      dynamicVariables: dynamicVariables,
+    );
+  }
+
+  Future<void> _cancelTransportListeners() async {
+    await _disconnectSubscription?.cancel();
+    _disconnectSubscription = null;
+    await _speakingSubscription?.cancel();
+    _speakingSubscription = null;
   }
 
   /// Ends the current conversation session
@@ -313,8 +421,18 @@ class ConversationClient extends ChangeNotifier {
     });
   }
 
-  /// Sets the microphone mute state
+  /// Sets the microphone mute state.
+  ///
+  /// A text-only session has no microphone. Start a voice session to publish
+  /// one.
   Future<void> setMicMuted(bool muted) async {
+    if (_textOnlySession) {
+      _callbacks?.onError?.call(
+        'Microphone is unavailable during a text-only session',
+        null,
+      );
+      return;
+    }
     try {
       await _liveKitManager.setMicMuted(muted);
       notifyListeners();
@@ -323,8 +441,18 @@ class ConversationClient extends ChangeNotifier {
     }
   }
 
-  /// Toggles the microphone mute state
+  /// Toggles the microphone mute state.
+  ///
+  /// A text-only session has no microphone. Start a voice session to publish
+  /// one.
   Future<void> toggleMute() async {
+    if (_textOnlySession) {
+      _callbacks?.onError?.call(
+        'Microphone is unavailable during a text-only session',
+        null,
+      );
+      return;
+    }
     try {
       await _liveKitManager.toggleMute();
       notifyListeners();
@@ -401,7 +529,7 @@ class ConversationClient extends ChangeNotifier {
     final overridesMessage = constructOverrides(config);
 
     try {
-      await _liveKitManager.sendMessage(overridesMessage);
+      await _messages.sendMessage(overridesMessage);
     } catch (e) {
       _overridesSent = false; // Reset flag on error so retry is possible
       _callbacks?.onError?.call('Failed to send overrides', e);
@@ -420,17 +548,21 @@ class ConversationClient extends ChangeNotifier {
     _disconnectSubscription = null;
 
     _messageHandler.stopListening();
+    await _textConnection.disconnect();
     await _liveKitManager.disconnect();
 
     _conversationId = null;
     _lastFeedbackEventId = 0;
     _overridesSent = false; // Reset for next session
+    _textOnlySession = false;
   }
 
   @override
   void dispose() {
     _cleanup();
     _messageHandler.dispose();
+    _messages.close();
+    _textConnection.dispose().ignore();
     _liveKitManager.dispose().ignore();
     super.dispose();
   }

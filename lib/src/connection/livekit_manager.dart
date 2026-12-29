@@ -2,9 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:livekit_client/livekit_client.dart';
+import 'agent_channel.dart';
 
 /// Manages LiveKit Room connection and audio tracks
-class LiveKitManager {
+class LiveKitManager implements AgentChannel {
   Room? _room;
   EventsListener<RoomEvent>? _eventsListener;
   Timer? _speakingDebounceTimer;
@@ -19,6 +20,7 @@ class LiveKitManager {
       StreamController<Map<String, dynamic>>.broadcast();
 
   /// Stream of incoming data messages
+  @override
   Stream<Map<String, dynamic>> get dataStream => _dataStreamController.stream;
 
   /// Stream controller for connection state changes
@@ -79,17 +81,11 @@ class LiveKitManager {
     autoGainControl: true,
   );
 
-  /// Connects to a LiveKit server.
+  /// Connects to a LiveKit server and publishes the microphone.
   ///
-  /// When [textOnly] is true, the local microphone track is not created and
-  /// capture hardware is not opened. The room still connects, so messages can
-  /// be sent. Voice sessions ([textOnly] false, the default) publish the
-  /// microphone after the room connects, which is what prompts for permission.
-  Future<void> connect(
-    String serverUrl,
-    String token, {
-    bool textOnly = false,
-  }) async {
+  /// Text-only sessions do not call this. A LiveKit room that publishes no
+  /// audio is dropped, so those sessions use the text conversation WebSocket.
+  Future<void> connect(String serverUrl, String token) async {
     try {
       // Clean up any existing connection
       await disconnect();
@@ -115,12 +111,9 @@ class LiveKitManager {
         );
       }
 
-      // Creating the track opens the microphone. Text-only skips it. A
-      // connect that publishes earlier (during room.connect, or before it)
-      // has to stay behind this same check.
-      if (!textOnly) {
-        await publishMicrophone(_room!);
-      }
+      // Creating the track opens the microphone. This is the voice path, so
+      // it always publishes.
+      await publishMicrophone(_room!);
 
       // Emit room ready event - connection is fully established and ready for messages
       _safeAdd(_roomReadyController, null);
@@ -141,8 +134,7 @@ class LiveKitManager {
 
   /// Creates and publishes the local microphone track.
   ///
-  /// This is the only place a session start opens the microphone. [connect]
-  /// calls it for voice sessions and skips it for text-only sessions.
+  /// This is the only place a voice session opens the microphone.
   @visibleForTesting
   Future<void> publishMicrophone(Room room) async {
     await room.localParticipant?.setMicrophoneEnabled(
@@ -225,6 +217,7 @@ class LiveKitManager {
   }
 
   /// Sends a data message to the room
+  @override
   Future<void> sendMessage(Map<String, dynamic> message) async {
     final currentRoom = _room;
     if (currentRoom == null) {

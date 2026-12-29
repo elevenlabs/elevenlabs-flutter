@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:elevenlabs_agents/elevenlabs_agents.dart';
 import 'package:elevenlabs_agents/src/connection/livekit_manager.dart';
+import 'package:elevenlabs_agents/src/connection/text_conversation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:livekit_client/livekit_client.dart' as livekit;
 
@@ -57,12 +59,77 @@ class _Harness extends LiveKitManager {
   }
 }
 
-/// LiveKit stand-in for [ConversationClient] session-start tests.
+class _FakeSocket implements TextSocket {
+  final incoming = StreamController<dynamic>();
+  final sent = <String>[];
+  @override
+  int? closeCode;
+  bool closed = false;
+  var readyCompleter = Completer<void>();
+
+  @override
+  Future<void> get ready => readyCompleter.future;
+
+  @override
+  Stream<dynamic> get messages => incoming.stream;
+
+  @override
+  void send(String text) => sent.add(text);
+
+  @override
+  Future<void> close() async {
+    closed = true;
+    closeCode ??= 1000;
+    if (!incoming.isClosed) {
+      await incoming.close();
+    }
+  }
+
+  Future<void> serverClose(int code) async {
+    closeCode = code;
+    if (!incoming.isClosed) {
+      await incoming.close();
+    }
+  }
+}
+
+class _FakeSockets implements TextSocketFactory {
+  final uris = <Uri>[];
+  final protocols = <List<String>>[];
+  final sockets = <_FakeSocket>[];
+  bool failReady = false;
+
+  @override
+  Future<TextSocket> open(Uri uri, {required List<String> protocols}) async {
+    uris.add(uri);
+    this.protocols.add(protocols);
+    final socket = _FakeSocket();
+    sockets.add(socket);
+    if (failReady) {
+      // Complete after connect() is awaiting ready. Completing in this turn
+      // reports the error as unhandled before that await attaches.
+      unawaited(
+        Future<void>.delayed(Duration.zero, () {
+          if (!socket.readyCompleter.isCompleted) {
+            socket.readyCompleter.completeError(StateError('socket failed'));
+          }
+        }),
+      );
+    } else if (!socket.readyCompleter.isCompleted) {
+      socket.readyCompleter.complete();
+    }
+    return socket;
+  }
+}
+
 class _ClientLiveKit extends LiveKitManager {
-  final textOnlyFlags = <bool>[];
+  final connects = <String>[];
   final sent = <Map<String, dynamic>>[];
+  int muteCalls = 0;
   final _ready = StreamController<void>.broadcast();
   final _data = StreamController<Map<String, dynamic>>.broadcast();
+  final _disconnects = StreamController<String>.broadcast();
+  final _speaking = StreamController<bool>.broadcast();
 
   @override
   Stream<void> get roomReadyStream => _ready.stream;
@@ -71,12 +138,14 @@ class _ClientLiveKit extends LiveKitManager {
   Stream<Map<String, dynamic>> get dataStream => _data.stream;
 
   @override
-  Future<void> connect(
-    String serverUrl,
-    String token, {
-    bool textOnly = false,
-  }) async {
-    textOnlyFlags.add(textOnly);
+  Stream<String> get disconnectStream => _disconnects.stream;
+
+  @override
+  Stream<bool> get speakingStateStream => _speaking.stream;
+
+  @override
+  Future<void> connect(String serverUrl, String token) async {
+    connects.add(serverUrl);
     _ready.add(null);
   }
 
@@ -86,12 +155,23 @@ class _ClientLiveKit extends LiveKitManager {
   }
 
   @override
+  Future<void> setMicMuted(bool muted) async {
+    muteCalls++;
+  }
+
+  @override
   Future<void> disconnect() async {}
+
+  var _disposed = false;
 
   @override
   Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
     await _ready.close();
     await _data.close();
+    await _disconnects.close();
+    await _speaking.close();
   }
 }
 
@@ -103,6 +183,53 @@ Map<String, dynamic>? _conversationOverride(Map<String, dynamic> message) {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('text conversation URI', () {
+    test('public agent uses the API origin and SDK source', () {
+      final uri = publicTextConversationUri(
+        apiEndpoint: 'https://api.elevenlabs.io/',
+        agentId: 'agent-1',
+      );
+
+      expect(uri.scheme, 'wss');
+      expect(uri.host, 'api.elevenlabs.io');
+      expect(uri.path, '/v1/convai/conversation');
+      expect(uri.queryParameters, {
+        'agent_id': 'agent-1',
+        'source': 'flutter_sdk',
+        'version': packageVersion,
+      });
+    });
+
+    test('environment and a regional API origin are on the socket URL', () {
+      final uri = publicTextConversationUri(
+        apiEndpoint: 'http://api.eu.elevenlabs.io',
+        agentId: 'agent-1',
+        environment: 'staging',
+      );
+
+      expect(uri.scheme, 'ws');
+      expect(uri.host, 'api.eu.elevenlabs.io');
+      expect(uri.queryParameters['environment'], 'staging');
+      expect(uri.queryParameters['agent_id'], 'agent-1');
+    });
+
+    test('a signed URL keeps its query and gains the SDK source', () {
+      final uri = signedTextConversationUri(
+        signedUrl:
+            'wss://api.elevenlabs.io/v1/convai/conversation?agent_id=a&token=abc',
+        environment: 'staging',
+      );
+
+      expect(uri.queryParameters, {
+        'agent_id': 'a',
+        'token': 'abc',
+        'source': 'flutter_sdk',
+        'version': packageVersion,
+        'environment': 'staging',
+      });
+    });
+  });
 
   group('LiveKitManager microphone publish', () {
     late _Microphone microphone;
@@ -123,53 +250,56 @@ void main() {
       expect(microphone.enabled, isTrue);
       expect(microphone.options, same(LiveKitManager.voiceCaptureOptions));
     });
-
-    test('an omitted textOnly flag still publishes the microphone', () async {
-      await manager.connect(
-        'wss://livekit.rtc.elevenlabs.io',
-        'token',
-        textOnly: false,
-      );
-
-      expect(microphone.publications, 1);
-      expect(microphone.enabled, isTrue);
-    });
-
-    test('a text-only session connects without a microphone track', () async {
-      final ready = manager.roomReadyStream.first;
-
-      await manager.connect(
-        'wss://livekit.rtc.elevenlabs.io',
-        'token',
-        textOnly: true,
-      );
-      await ready;
-
-      expect(manager.roomConnects, 1);
-      expect(microphone.publications, 0);
-    });
   });
 
   group('ConversationClient textOnly', () {
     late _ClientLiveKit liveKit;
+    late _FakeSockets sockets;
     late ConversationClient client;
+    late List<String> errors;
 
     setUp(() {
       liveKit = _ClientLiveKit();
-      client = ConversationClient.withLiveKitManager(liveKitManager: liveKit);
+      sockets = _FakeSockets();
+      errors = [];
+      client = ConversationClient.withLiveKitManager(
+        apiEndpoint: 'https://api.elevenlabs.io',
+        liveKitManager: liveKit,
+        textSockets: sockets,
+        callbacks: ConversationCallbacks(
+          onError: (message, [context]) => errors.add(message),
+        ),
+      );
     });
 
     tearDown(() => client.dispose());
 
-    test('the default session asks LiveKit to publish audio', () async {
+    ConversationClient openClient({
+      String? apiEndpoint,
+      ConversationCallbacks? callbacks,
+    }) {
+      client.dispose();
+      liveKit = _ClientLiveKit();
+      sockets = _FakeSockets();
+      client = ConversationClient.withLiveKitManager(
+        apiEndpoint: apiEndpoint,
+        liveKitManager: liveKit,
+        textSockets: sockets,
+        callbacks: callbacks,
+      );
+      return client;
+    }
+
+    test('the default session publishes audio on LiveKit', () async {
       await client.startSession(conversationToken: 'token');
 
       expect(client.status, ConversationStatus.connected);
-      expect(liveKit.textOnlyFlags, [false]);
+      expect(liveKit.connects, ['wss://livekit.rtc.elevenlabs.io']);
+      expect(sockets.uris, isEmpty);
       expect(_conversationOverride(liveKit.sent.single), isNull);
     });
 
-    test('a conversation textOnly override does not skip the microphone',
+    test('a conversation textOnly override does not open the text socket',
         () async {
       await client.startSession(
         conversationToken: 'token',
@@ -178,14 +308,27 @@ void main() {
         ),
       );
 
-      expect(liveKit.textOnlyFlags, [false]);
+      expect(liveKit.connects, isNotEmpty);
+      expect(sockets.uris, isEmpty);
       expect(_conversationOverride(liveKit.sent.single), {'text_only': true});
     });
 
-    test('textOnly skips the microphone and tells the agent', () async {
+    test('textOnly opens the text socket and does not connect LiveKit',
+        () async {
+      final messages = <String>[];
+      openClient(
+        apiEndpoint: 'https://api.eu.elevenlabs.io',
+        callbacks: ConversationCallbacks(
+          onMessage: ({required message, required source}) {
+            messages.add(message);
+          },
+        ),
+      );
+
       await client.startSession(
-        conversationToken: 'token',
+        agentId: 'agent-1',
         userId: 'user-1',
+        environment: 'staging',
         textOnly: true,
         dynamicVariables: {'user_name': 'Ada'},
         overrides: ConversationOverrides(
@@ -198,9 +341,21 @@ void main() {
       );
 
       expect(client.status, ConversationStatus.connected);
-      expect(liveKit.textOnlyFlags, [true]);
+      expect(liveKit.connects, isEmpty);
+      expect(client.isMuted, isTrue);
+      expect(sockets.protocols.single, ['convai']);
+      expect(sockets.uris.single.scheme, 'wss');
+      expect(sockets.uris.single.host, 'api.eu.elevenlabs.io');
+      expect(sockets.uris.single.path, '/v1/convai/conversation');
+      expect(sockets.uris.single.queryParameters, {
+        'agent_id': 'agent-1',
+        'source': 'flutter_sdk',
+        'version': packageVersion,
+        'environment': 'staging',
+      });
 
-      final message = liveKit.sent.single;
+      final message = jsonDecode(sockets.sockets.single.sent.single)
+          as Map<String, dynamic>;
       expect(message['type'], 'conversation_initiation_client_data');
       expect(message['user_id'], 'user-1');
       expect(message['dynamic_variables'], {'user_name': 'Ada'});
@@ -213,6 +368,114 @@ void main() {
         'max_duration_seconds': 30,
         'text_only': true,
       });
+
+      sockets.sockets.single.incoming.add(
+        jsonEncode({
+          'type': 'agent_response',
+          'agent_response_event': {
+            'agent_response': 'Hi Ada',
+            'event_id': 3,
+          },
+        }),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(messages, ['Hi Ada']);
+      expect(liveKit.sent, isEmpty);
+    });
+
+    test('a signed URL is the private text-only socket', () async {
+      await client.startSession(
+        signedUrl:
+            'wss://api.elevenlabs.io/v1/convai/conversation?agent_id=priv&token=t',
+        textOnly: true,
+      );
+
+      expect(liveKit.connects, isEmpty);
+      expect(sockets.uris.single.queryParameters['token'], 't');
+      expect(sockets.uris.single.queryParameters['agent_id'], 'priv');
+      expect(sockets.uris.single.queryParameters['source'], 'flutter_sdk');
+    });
+
+    test('textOnly without an agent or signed URL does not connect', () async {
+      await expectLater(
+        client.startSession(conversationToken: 'livekit-token', textOnly: true),
+        throwsArgumentError,
+      );
+
+      expect(liveKit.connects, isEmpty);
+      expect(sockets.uris, isEmpty);
+      expect(client.status, ConversationStatus.disconnected);
+    });
+
+    test('signedUrl without textOnly is rejected', () async {
+      await expectLater(
+        client.startSession(
+            signedUrl: 'wss://api.elevenlabs.io/v1/convai/conversation'),
+        throwsArgumentError,
+      );
+
+      expect(sockets.uris, isEmpty);
+    });
+
+    test('mute during a text session does not publish the microphone',
+        () async {
+      await client.startSession(agentId: 'agent-1', textOnly: true);
+
+      await client.setMicMuted(false);
+      await client.toggleMute();
+
+      expect(liveKit.muteCalls, 0);
+      expect(errors, [
+        'Microphone is unavailable during a text-only session',
+        'Microphone is unavailable during a text-only session',
+      ]);
+    });
+
+    test('a normal server close ends the text session as the agent', () async {
+      final reasons = <String>[];
+      openClient(
+        callbacks: ConversationCallbacks(
+          onDisconnect: (details) => reasons.add(details.reason),
+        ),
+      );
+      await client.startSession(agentId: 'agent-1', textOnly: true);
+
+      await sockets.sockets.single.serverClose(1000);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(reasons, ['agent']);
+      expect(client.status, ConversationStatus.disconnected);
+    });
+
+    test('ending a text session does not also report an agent disconnect',
+        () async {
+      final reasons = <String>[];
+      openClient(
+        callbacks: ConversationCallbacks(
+          onDisconnect: (details) => reasons.add(details.reason),
+        ),
+      );
+      await client.startSession(agentId: 'agent-1', textOnly: true);
+
+      await client.endSession();
+
+      expect(reasons, ['user']);
+      expect(sockets.sockets.single.closed, isTrue);
+      expect(client.status, ConversationStatus.disconnected);
+    });
+
+    test('a failed socket leaves the client disconnected', () async {
+      sockets.failReady = true;
+
+      await expectLater(
+        client.startSession(agentId: 'agent-1', textOnly: true),
+        throwsStateError,
+      );
+
+      expect(client.status, ConversationStatus.disconnected);
+      expect(errors.single, 'Failed to start session');
+      expect(liveKit.connects, isEmpty);
     });
   });
 }

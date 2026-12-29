@@ -1,8 +1,8 @@
-import '../connection/livekit_manager.dart';
+import '../connection/agent_channel.dart';
 
-/// Handles sending messages to the agent via LiveKit data channel
+/// Handles sending messages to the agent
 class MessageSender {
-  final LiveKitManager liveKit;
+  final AgentChannel liveKit;
 
   MessageSender(this.liveKit);
 

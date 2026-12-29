@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `startSession(textOnly: true)` connects without creating the local microphone track, so a text-only chat does not prompt for microphone permission. The default remains a voice session that publishes the microphone.
+- `startSession(textOnly: true)` opens the text conversation WebSocket and does not publish a microphone, so a text-only chat does not prompt for microphone permission. Voice sessions still publish the microphone over LiveKit.
 
 ## [0.6.1] - 2026-06-01
 

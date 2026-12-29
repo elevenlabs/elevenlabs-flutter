@@ -3,13 +3,13 @@ import 'dart:convert';
 import '../models/callbacks.dart';
 import '../models/conversation_status.dart';
 import '../models/events.dart';
-import '../connection/livekit_manager.dart';
+import '../connection/agent_channel.dart';
 import '../tools/client_tools.dart';
 
-/// Handles incoming messages from the LiveKit data channel
+/// Handles incoming messages from the active agent connection
 class MessageHandler {
   final ConversationCallbacks callbacks;
-  final LiveKitManager liveKit;
+  final AgentChannel liveKit;
   final Map<String, ClientTool>? clientTools;
 
   StreamSubscription<Map<String, dynamic>>? _dataSubscription;

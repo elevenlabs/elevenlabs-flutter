@@ -313,7 +313,9 @@ client.sendUserActivity();
 
 ### Text-only sessions
 
-Start a session that streams agent events, overrides, and dynamic variables without opening the microphone. The platform does not prompt for microphone permission. Pass `textOnly: false` (the default) for a voice session, which publishes the microphone as before.
+`startSession(textOnly: true)` opens the conversation WebSocket (`wss://api.elevenlabs.io/v1/convai/conversation`) and does not create a LiveKit room or a microphone track, so the platform does not prompt for microphone permission. A LiveKit room that publishes no audio is dropped, which is why text-only does not use that connection.
+
+A public agent uses `agentId`. A private agent uses `signedUrl`, a signed conversation WebSocket URL from your backend. A LiveKit `conversationToken` only starts a voice session.
 
 ```dart
 await client.startSession(
@@ -321,11 +323,12 @@ await client.startSession(
   textOnly: true,
 );
 
-// The user later starts a voice call. This publishes the microphone.
-await client.setMicMuted(false);
+client.sendUserMessage('I need help with my order');
 ```
 
-`textOnly: true` also sends `text_only: true` in the conversation initiation message. A [ConversationSettingsOverrides.textOnly] value on its own still only changes that message; it does not skip the microphone.
+To move to a voice call, end this session and start another with `textOnly: false` (the default). The voice session publishes the microphone.
+
+`textOnly: true` sends `text_only: true` on the initiation message. Setting `ConversationSettingsOverrides.textOnly` without `startSession(textOnly: true)` only changes that message on a voice session; the microphone is still published.
 
 ### Microphone Control
 
@@ -656,14 +659,15 @@ ConversationClient({
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `agentId` | `String?` | * | Public agent ID |
-| `conversationToken` | `String?` | * | Signed token from your backend |
+| `conversationToken` | `String?` | * | LiveKit token from your backend, for voice |
+| `signedUrl` | `String?` | * | Signed text-conversation WebSocket URL, for private text-only |
 | `userId` | `String?` | No | User identifier for analytics |
 | `overrides` | `ConversationOverrides?` | No | Session-specific configuration |
 | `customLlmExtraBody` | `Map<String, dynamic>?` | No | Custom LLM parameters |
 | `dynamicVariables` | `Map<String, dynamic>?` | No | Runtime variables for prompts |
-| `textOnly` | `bool` | No | Skip the local microphone. Defaults to `false` |
+| `textOnly` | `bool` | No | Use the text WebSocket and do not publish the microphone. Defaults to `false` |
 
-\* Either `agentId` or `conversationToken` must be provided
+\* A voice session needs `agentId` or `conversationToken`. A text-only session needs `agentId` or `signedUrl`.
 
 ### Enums
 
