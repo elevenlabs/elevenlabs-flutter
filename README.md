@@ -311,6 +311,25 @@ client.sendContextualUpdate('User is on order #12345 page');
 client.sendUserActivity();
 ```
 
+### Text-only sessions
+
+`startSession(textOnly: true)` opens the conversation WebSocket (`wss://api.elevenlabs.io/v1/convai/conversation`) and does not create a LiveKit room or a microphone track, so the platform does not prompt for microphone permission. A LiveKit room that publishes no audio is dropped, which is why text-only does not use that connection.
+
+A public agent uses `agentId`. A private agent uses `signedUrl`, a signed conversation WebSocket URL from your backend. A LiveKit `conversationToken` only starts a voice session.
+
+```dart
+await client.startSession(
+  agentId: 'your-agent-id',
+  textOnly: true,
+);
+
+client.sendUserMessage('I need help with my order');
+```
+
+To move to a voice call, end this session and start another with `textOnly: false` (the default). The voice session publishes the microphone.
+
+`textOnly: true` sends `text_only: true` on the initiation message. Setting `ConversationSettingsOverrides.textOnly` without `startSession(textOnly: true)` only changes that message on a voice session; the microphone is still published.
+
 ### Microphone Control
 
 ```dart
@@ -640,13 +659,15 @@ ConversationClient({
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `agentId` | `String?` | * | Public agent ID |
-| `conversationToken` | `String?` | * | Signed token from your backend |
+| `conversationToken` | `String?` | * | LiveKit token from your backend, for voice |
+| `signedUrl` | `String?` | * | Signed text-conversation WebSocket URL, for private text-only |
 | `userId` | `String?` | No | User identifier for analytics |
 | `overrides` | `ConversationOverrides?` | No | Session-specific configuration |
 | `customLlmExtraBody` | `Map<String, dynamic>?` | No | Custom LLM parameters |
 | `dynamicVariables` | `Map<String, dynamic>?` | No | Runtime variables for prompts |
+| `textOnly` | `bool` | No | Use the text WebSocket and do not publish the microphone. Defaults to `false` |
 
-\* Either `agentId` or `conversationToken` must be provided
+\* A voice session needs `agentId` or `conversationToken`. A text-only session needs `agentId` or `signedUrl`.
 
 ### Enums
 

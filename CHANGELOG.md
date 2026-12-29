@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `startSession(textOnly: true)` opens the text conversation WebSocket and does not publish a microphone, so a text-only chat does not prompt for microphone permission. Voice sessions still publish the microphone over LiveKit.
+
 ## [0.6.1] - 2026-06-01
 
 ### Fixed

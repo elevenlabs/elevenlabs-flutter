@@ -2,9 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:livekit_client/livekit_client.dart';
+import 'agent_channel.dart';
 
 /// Manages LiveKit Room connection and audio tracks
-class LiveKitManager {
+class LiveKitManager implements AgentChannel {
   Room? _room;
   EventsListener<RoomEvent>? _eventsListener;
   Timer? _speakingDebounceTimer;
@@ -19,6 +20,7 @@ class LiveKitManager {
       StreamController<Map<String, dynamic>>.broadcast();
 
   /// Stream of incoming data messages
+  @override
   Stream<Map<String, dynamic>> get dataStream => _dataStreamController.stream;
 
   /// Stream controller for connection state changes
@@ -71,7 +73,18 @@ class LiveKitManager {
     }
   }
 
-  /// Connects to a LiveKit server
+  /// Capture options used when a voice session publishes the microphone.
+  @visibleForTesting
+  static const voiceCaptureOptions = AudioCaptureOptions(
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+  );
+
+  /// Connects to a LiveKit server and publishes the microphone.
+  ///
+  /// Text-only sessions do not call this. A LiveKit room that publishes no
+  /// audio is dropped, so those sessions use the text conversation WebSocket.
   Future<void> connect(String serverUrl, String token) async {
     try {
       // Clean up any existing connection
@@ -86,7 +99,7 @@ class LiveKitManager {
       listenToRoom(Room(roomOptions: roomOptions));
 
       // Connect to LiveKit server
-      await _room!.connect(serverUrl, token);
+      await connectRoom(_room!, serverUrl, token);
 
       // Enable speakerphone on Android
       try {
@@ -98,15 +111,9 @@ class LiveKitManager {
         );
       }
 
-      // Enable microphone (LiveKit handles track creation automatically)
-      await _room!.localParticipant?.setMicrophoneEnabled(
-        true,
-        audioCaptureOptions: const AudioCaptureOptions(
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        ),
-      );
+      // Creating the track opens the microphone. This is the voice path, so
+      // it always publishes.
+      await publishMicrophone(_room!);
 
       // Emit room ready event - connection is fully established and ready for messages
       _safeAdd(_roomReadyController, null);
@@ -117,6 +124,23 @@ class LiveKitManager {
       );
       rethrow;
     }
+  }
+
+  /// Opens [room]. Tests override this to avoid dialing a server.
+  @visibleForTesting
+  Future<void> connectRoom(Room room, String serverUrl, String token) {
+    return room.connect(serverUrl, token);
+  }
+
+  /// Creates and publishes the local microphone track.
+  ///
+  /// This is the only place a voice session opens the microphone.
+  @visibleForTesting
+  Future<void> publishMicrophone(Room room) async {
+    await room.localParticipant?.setMicrophoneEnabled(
+      true,
+      audioCaptureOptions: voiceCaptureOptions,
+    );
   }
 
   /// Makes [room] the current room and forwards its events to the streams
@@ -193,6 +217,7 @@ class LiveKitManager {
   }
 
   /// Sends a data message to the room
+  @override
   Future<void> sendMessage(Map<String, dynamic> message) async {
     final currentRoom = _room;
     if (currentRoom == null) {

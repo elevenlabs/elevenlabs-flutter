@@ -1,7 +1,8 @@
 /// Flutter SDK for ElevenLabs Agent Platform
 ///
-/// Provides conversational AI capabilities using the ElevenLabs Agent Platform
-/// with WebRTC-based real-time audio communication via LiveKit.
+/// Provides conversational AI capabilities using the ElevenLabs Agent Platform.
+/// Voice sessions use LiveKit. Text-only sessions use the conversation WebSocket
+/// and do not open the microphone.
 library;
 
 // Main client
