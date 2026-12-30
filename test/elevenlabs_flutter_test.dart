@@ -494,11 +494,29 @@ void main() {
 
       final json = overrides.toJson();
       expect(json['agent']['first_message'], 'Welcome!');
-      expect(json['agent']['prompt'], 'Be helpful');
-      expect(json['agent']['llm'], 'gpt-4');
+      expect(json['agent']['prompt'], {'prompt': 'Be helpful', 'llm': 'gpt-4'});
       expect(json['agent']['temperature'], 0.8);
       expect(json['agent']['max_tokens'], 1000);
       expect(json['agent']['language'], 'en');
+    });
+
+    test('nests a prompt override under agent.prompt.prompt', () {
+      final json = AgentOverrides(prompt: 'Be helpful').toJson();
+      expect(json, {
+        'prompt': {'prompt': 'Be helpful'},
+      });
+    });
+
+    test('nests an llm override under agent.prompt.llm', () {
+      final json = AgentOverrides(llm: 'gpt-4').toJson();
+      expect(json, {
+        'prompt': {'llm': 'gpt-4'},
+      });
+    });
+
+    test('leaves out agent.prompt when neither is set', () {
+      final json = AgentOverrides(firstMessage: 'Hi').toJson();
+      expect(json.containsKey('prompt'), isFalse);
     });
 
     test('serializes TTS overrides correctly', () {
