@@ -97,8 +97,14 @@ class AgentOverrides {
   Map<String, dynamic> toJson() {
     return {
       if (firstMessage != null) 'first_message': firstMessage,
-      if (prompt != null) 'prompt': prompt,
-      if (llm != null) 'llm': llm,
+      // The API nests these under agent.prompt: {"prompt": {"prompt", "llm"}}.
+      // Sending the prompt as a plain string makes the server reject the
+      // initiation message and end the session.
+      if (prompt != null || llm != null)
+        'prompt': {
+          if (prompt != null) 'prompt': prompt,
+          if (llm != null) 'llm': llm,
+        },
       if (temperature != null) 'temperature': temperature,
       if (maxTokens != null) 'max_tokens': maxTokens,
       if (language != null) 'language': language,
